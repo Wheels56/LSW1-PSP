@@ -7,8 +7,9 @@ Layout: u32 tableOff, u32 tableSize | file data (0x800-aligned) | table:
 """
 import struct,sys,os
 class TTDat:
-    def __init__(s,path):
-        s.path=path; s.f=open(path,'rb'); off,sz=struct.unpack('<II',s.f.read(8)); s.f.seek(off); t=s.f.read(sz)
+    def __init__(s,path,base=0):
+        # base: byte offset of the archive inside `path` (e.g. GAME.DAT read in place from a disc image)
+        s.path=path; s.base=base; s.f=open(path,'rb'); s.f.seek(base); off,sz=struct.unpack('<II',s.f.read(8)); s.f.seek(base+off); t=s.f.read(sz)
         n=struct.unpack_from('<I',t,4)[0]
         s.entries=[struct.unpack_from('<IIII',t,8+i*16) for i in range(n)]
         p=8+n*16; nn=struct.unpack_from('<I',t,p)[0]; p+=4
@@ -30,7 +31,7 @@ class TTDat:
             else: s.files[(base+'/'+s.nodename[i]).lstrip('/').lower()]=-a
         s.names={v:k for k,v in s.files.items()}
     def raw(s,i):
-        off,zs,us,fl=s.entries[i]; s.f.seek(off); return s.f.read(zs)
+        off,zs,us,fl=s.entries[i]; s.f.seek(s.base+off); return s.f.read(zs)
     def read(s,name_or_idx):
         i=s.files[name_or_idx.lower()] if isinstance(name_or_idx,str) else name_or_idx
         d=s.raw(i); return d if not s.entries[i][3] else decompress(d,s.entries[i][2])

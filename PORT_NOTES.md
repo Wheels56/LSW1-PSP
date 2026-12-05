@@ -692,3 +692,19 @@ ATRAC/SCEIO log levels 5, `--log=`). Three separate faults:
   already used (its live +0x20 enable bit 0x4000 is then clear). On screen: Force pose, the door mechanism glows, and
   the tutorial hint shows. Test helper: scratchpad ftarget.py pattern (teleport, press circle, break at 0x1726e8).
   Player +0x295/+0xd7d sampling is unreliable for this - use the breakpoint.
+
+## Setup distribution (2026-12-05)
+- **Player Setup** (`tools/lsw1_setup.py` core, `tools/setup_main.py` window, packaged by `tools/build_setup_exe.py`
+  -> `build/setup_exe/LSW1-PSP-Setup-<ver>.zip`): the player picks their own discs, Setup checks size + MD5,
+  extracts what the build reads into a scratch folder, runs the normal build there and writes `LSW1_PSP.iso`. No game
+  data or xdelta is shipped. Discs are read in place (`tools/iso9660.py`; `TTDat(path, base)` reads GAME.DAT inside
+  the ISO). LSW2 PS2 is optional (3 characters borrow its skeletons). Needs FFmpeg; ships the patched atracdenc +
+  MSVC runtime. Full run from the three raw discs: ~26 min, `psc: 91 errors 0`, boots and plays (Negotiations).
+- Setup.exe runs each build tool as a bundled module (`Setup.exe <tool>.py args`) and multiprocessing workers come
+  back through freeze_support; tool errors go to the log (exit 1), never a dialog.
+- **Stale dev extraction:** the dev `work/lsw1` holds 1,176 files at wrong paths (byte-identical duplicates from an
+  early extractor run, e.g. `levels/bonus/script.txt` = `levels/bonus/bonus_b/ai/script.txt`,
+  `_soundfx/...` = `audio/_soundfx/...`). The dev build (and the published xdelta) installs ~450 of them into borrowed
+  LSW2 level folders. A clean extraction (Setup) does not; otherwise the disc trees match file for file, except 16
+  .phg characters (dev builds used `--skip-chars`, i.e. older conversions). Re-extract `work/lsw1` before the next
+  dev build.

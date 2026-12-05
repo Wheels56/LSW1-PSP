@@ -29,7 +29,7 @@ def fit(im, w, h):
     return im.resize((max(1, round(im.width * f)), max(1, round(im.height * f))), Image.LANCZOS)
 
 
-ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets', 'xmb')
+ASSETS = os.environ.get('LSW1_XMB_ASSETS') or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets', 'xmb')
 
 
 def main(gsc='work/lsw1/levels/titles/titles.gsc', out='build/xmb'):

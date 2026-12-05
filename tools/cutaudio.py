@@ -11,7 +11,8 @@ import sys, os, glob, struct, subprocess
 from multiprocessing import Pool
 SRC = 'work/lsw1/audio/_cutscenes/pl2_ps2'
 OUT = 'build/cutaudio'
-ENC = os.path.abspath('ext/atracdenc/build/src/atracdenc.exe')
+ENC = os.environ.get('ATRACDENC') or os.path.abspath('ext/atracdenc/build/src/atracdenc.exe')
+FFMPEG = os.environ.get('FFMPEG') or 'ffmpeg'
 MUSIC_SRC = 'work/lsw1/audio/_music'
 MUSIC_OUT = 'build/musicaudio'
 if os.environ.get('CUTAUDIO_MUSIC') == '1': SRC, OUT = MUSIC_SRC, MUSIC_OUT
@@ -59,7 +60,7 @@ def convert(name):
     l, r = os.path.join(SRC, name + '_l.vag'), os.path.join(SRC, name + '_r.vag')
     if os.path.exists(out) and os.path.getmtime(out) > os.path.getmtime(l): return name, 'cached'
     wav = os.path.join(OUT, name + '.wav'); rawp = os.path.join(OUT, name + '.raw')
-    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', l, '-i', r, '-filter_complex',
+    subprocess.run([FFMPEG, '-v', 'error', '-y', '-i', l, '-i', r, '-filter_complex',
                     '[0:a][1:a]join=inputs=2:channel_layout=stereo[a]', '-map', '[a]', '-ar', '44100',
                     '-c:a', 'pcm_s16le', wav], check=True)
     env = dict(os.environ, AT3P_FRAMESZ=str(FRAME))
