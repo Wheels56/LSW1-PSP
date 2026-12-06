@@ -685,7 +685,24 @@ ATRAC/SCEIO log levels 5, `--log=`). Three separate faults:
   and both `gird_*_pop` start hidden by their obstacle chain (map_e.txt chain 28/29: build, then blow up the pop) -
   engine logic, not a conversion bug. Runtime: Force table = level+0x7ec (0x40-byte entries), level+0x7f8 (0xc8-byte
   live entries, +0x6c world bbox centre); special +0xb8 bit 0x200 = listed in an obstacle, not Force state.
-- **Levels (resolved):** Force works in levels too. Negotiations A loads 238 Force objects; a code breakpoint on the
+- **Force anims (gen_disp.anim_plan):** big ALIBs (> ALIB_FULL_MAX) only bound/kept `door*` anims, so in
+  Negotiations A every Force object's anim was dropped (the door frame snapped instead of shaking). A `keep_names`
+  parameter was threaded through but the test never used it; now Force-object names (`force_names`, from the .for)
+  are bound and kept too. Runtime model (BOOT 0x1a5400 group update, anim player 0x317f0): Force sets the anim
+  instance's play bit (+0x50 |= 1) and speed +0x40 = +0x54 * weight (weight +0x1c ramps 0->1 at 5/s); current time
+  +0x4c advances at 60 frames/s and the object completes when it reaches the anim length (float at anim +0).
+- **Eject (LSW1 .for b5[1], `alib.eject`, `gen_disp.eject_plan`):** LSW1 objects with this flag fly off along the
+  record's direction (`vA`, v0xa+) at its speed (`vB`, v0xb+) when done - e.g. the Negotiations A vent panels
+  pan20/pan21 (z +-0.9). LSW2 has no such behaviour
+  (its blow-apart Force objects are all hand-animated; type 0x1000 = break by attack, not Force; static bit 0x8000 only
+  marks completion in the save, 0x1a3538). So the flight is baked at build time: the object's anim gets 45 frames of
+  world-space translation keys (direction*speed, gravity 20) plus spin, then a key that drops it to y-200. LSW1 anim
+  format: 1 node, 1 element, 9 channels tx ty tz rx ry rz sx sy sz (defaults; FLT_MAX = animated), channel
+  {flags 0x8001, keys, count}, key (time, 1/dt to next, slope, value), linear; translations are world offsets from
+  the instance position, rotations absolute Euler. Shared anims (6 panels use one swing) get a copy each, appended to
+  the ALIB table, IABL record repointed. Only LSW1 type 5 for now (chairs/coin_door/barrels also carry the flag).
+  Testing tip: Force only picks targets in front of the player - turn after teleporting.
+- **Levels:** Negotiations A loads 238 Force objects; a code breakpoint on the
   Force-start store (BOOT 0x1726e8, s0 = live entry being Forced; it sets entry +0x20 |= 2 and player +0xd7d) picked
   a target beside 8 of 9 test spots: build pieces (form*, pick_col1a, lift_01a6), wobble (pan16, arm_cog2a), stack
   (stack_box_02). The miss was the corridor lever handle_LOD29, a one-shot gadget trigger that the earlier test had
@@ -708,3 +725,67 @@ ATRAC/SCEIO log levels 5, `--log=`). Three separate faults:
   LSW2 level folders. A clean extraction (Setup) does not; otherwise the disc trees match file for file, except 16
   .phg characters (dev builds used `--skip-chars`, i.e. older conversions). Re-extract `work/lsw1` before the next
   dev build.
+
+## Symbols from the Crash: Wrath of Cortex demo (USA, SLUS-29010)
+- Its ELF is a debug build: 3,997 named functions, 3,514 globals, .mdebug (232 source files: nuanim.c, nugscn.c,
+  nuhgobj.c, nufpar.c, nu2api.h ...). Same engine family as LSW1 (GSC/GHG/TER/PTL/AI/CUT files).
+- `tools/symmatch.py` (exact normalised-body matches) + `tools/symprop.py` (call-graph spread): 243 names in LSW1 PS2,
+  229 in LSW2 PS2, 0 in LSW2 PSP directly (different CPU/compiler). Mostly maths, lists, texture/font/camera helpers,
+  GCut cutscene start-up, script parser, Sony SDK. Results: `ext/crashdemo/prop_*.json`.
+
+## LSW2 Mac symbols: blow-ups and stud payouts (2026-12-05)
+- **Source:** LSW2 Mac (user's copy), the i386 slice of the Universal Mach-O at `ext/lsw2mac/game_i386.bin`, has 21,021
+  named symbols. `tools/macdis.py dis|callers|find`. Its world/force structs match LSW2 PSP field for field (world
+  +0x7f8 live Force array, entries 0xc8; +0x870/+0x878 blow-up records), so Mac code reads as a commented PSP build.
+- **.for flag bytes:** the 16 flag chars of a v6 record pack into static+0xc (u16), char i -> bit i (edforLoadPage).
+  The final record byte is the payout multiplier (static+9 low nibble); payout = multiplier x studs (static+0x1c).
+  - **bit 15 (char 15):** FinishForceObject calls BlowUpForceObject: hide the object, pay studs, then (if the area
+    .txt has a `blowup_start` record whose `force_name=` matches) debris, sfx, explosion, camera shake. No record = just
+    hide + pay (FindForceBlowUp result is null-checked).
+  - **bit 7 (char 7):** read only by AddForcePickups: random coin types (set) vs largest-first (clear).
+- **Force targeting (TargetForce):** needs static char 2 (bit 4), live entry byte0 bit 0, f20 & 0x101 clear, and passes
+  obstacle checks (Obstacle_AtStart). Type 0x1000 (LSW1 type 25, barrels) is never Force-targetable: it blows up when
+  hit (SmashForce, which also calls Obstacle_Finished). 0x2 wobble + char 15 is Forceable and blows up, but does not
+  jitter and does not finish the obstacle.
+- **Negotiations A first door (chain "firstdoor"):** phase 1 (5,1) is terr_cube + form, form1..55: 56 LSW1 type-8
+  build pieces (group 0 -> LSW2 group 8, .for v18 field `fd` = 0.0, flags 0x101 = already built). Phase 2 (5,2) is
+  fall1..33, the fly-apart copies (animated instances, sfx NegA_DoorExpl, auto_start); phase 3 (5,3) the pick* piles.
+  Kept as a build group so the pieces jitter under the Force and finishing it ends phase 1 (collision off: walk-through).
+  `forcefile.smash_groups` (fd 0.0 type-8 groups whose master is in SMASH_NAMES = {form}) gets char 15 on every piece;
+  `forcefile.blowups` adds a `blowup_start` for the master (EXPLO_01, cam_shake) with `obj="formN",off` for the other
+  55, since the group finishes them without FinishForceObject. Phase 2's pieces then play their LSW1 animation:
+  `gen_disp.obstacle_names` keeps obstacle obj= animations in the pruned ALIB (Negotiations A: 382 bound instances,
+  230 anims). LSW1's list names "fall19", but the scene's piece is "fall58", so it never moved and stood in the doorway;
+  `gen_disp.obstacle_fix` repairs such names (one missing name + one unreferenced special in a numbered family of 8+)
+  in the installed .txt and in obstacle_names. fall21/fall28 (the round centre: upper and lower arcs) still stayed:
+  their IABL +0x50 (anim instance play flags, bit 0 = play) is 0 where the other 31 pieces have 5, and LSW2's
+  obstacle code does not start them. `gen_disp.obstacle_play_fix` gives 0-flag pieces their obstacle's common flags
+  (obstacles of 8+ animated pieces, same numbered family only; switches/lights elsewhere are left alone).
+  pan20/pan21 are vent panels, not the door. Testing: build_lsw1.py repacks build/textest; install_lsw1_levels.py
+  alone does not.
+- **Stud payouts:** AddPickups (BOOT 0x1d2b10, Mac _AddPickups) pays a value either with random coin types
+  (GetRandomCoinType 0x1d2a94, retried until it fits: many small studs) or largest-first (0x1d2aec: fewest objects),
+  chosen by $t3. 12 of 14 PSP callers asked for random (11 hard-coded, AddForcePickups from the .for flag, ObjHitObj
+  from data). `install_lsw1_levels.greedy_studs` sets $t3 = 0 at all 12 (`GREEDY_STUD_SITES`), and forcefile.convert
+  clears char 7, so every payout uses the fewest stud objects. Same total value; cap 0x7d000 unchanged.
+- **Blow-up text keys** (ConfigureBlowUps): use_type= set_type= force_name= obj= (,off ,on ,obstacle_trigger
+  ,force_trigger ,always_back_on ,collide ,damage) sfx= deb_name= part_effect_name= effect_on= effect_off=
+  player_speed= magnitude= gravity= lifetime= no_terrain sphere obj_bounce_mul= add_within_bounds= add_explosion
+  (flag 4) add_push_explosion (0x14) explode_radius= explosion_ignoredroids minikit hit_points= cam_shake[=]
+  camshake_normal/double/half rumble_full/half vehicle_only ... respawn_time= respawn_deb=. LSW1 area .txt files
+  already carry their own blowup blocks (barrels) and are installed as-is.
+- **work/lsw1 re-extracted** (4,223 files, clean); the old tree with the 1,176 stray duplicates was discarded.
+
+## Silver cubes: clear helper blocks (2026-12-05)
+- **Cause:** LSW1 collision/helper blocks (terr_cube, pick_col*, *_col, dummy*, terrnull*, *_terr...) use an
+  untextured alpha-blend material (MS00 +0x16c low nibble 1, e.g. Negotiations A material 87, colour 0.5 grey, alpha 0)
+  and vertex colour (0,0,0,0): nothing is drawn on PS2. Converted, they drew as solid silver cubes.
+  `gen_disp.gen` drops untextured blend-1 parts whose vertices all have alpha 0: 442 parts in 56 scenes
+  (GEN_KEEP_CLEAR=1 keeps them). 15 textured parts with zero vertex alpha are kept (their alpha might change at runtime).
+  Collision is unaffected (it comes from the .ter / special, not the mesh).
+- **Tried and reverted:** LSW1 INST flags (gsc INST +0x44) bit 0 = shown at start, 0x20 = special. Starting the 0x24
+  specials hidden emptied the Negotiations A table (lodGroup9..12 are LOD objects LSW1 shows up close), and the 76
+  hidden statics include ones with no visible twin, so both are left as before. Adding pick_col* to the firstdoor
+  phase 3 obstacle would also have removed their collision until phase 3.
+- Debug helpers (session scratch, not in the repo): hide/show a live special by clearing/setting +0xb8 bit 1 via the
+  PPSSPP websocket `memory.write`; specials are 0xd0 bytes apart, base = blow-up sub instance - 0xd0 * SPEC index.

@@ -19,7 +19,7 @@ How it works
 import sys, os, re, json, struct, glob, shutil
 from multiprocessing import Pool
 sys.path.insert(0, os.path.dirname(__file__))
-import lsw1_levels as L1, lsw1_chartab, lsw1_cuttab, lsw2_levels as L2, charslots, charnames, terfix, forcefile
+import lsw1_levels as L1, lsw1_chartab, lsw1_cuttab, lsw2_levels as L2, charslots, charnames, terfix, forcefile, gen_disp
 from ttdat import TTDat
 BS = chr(92)
 OUT = 'build/lsw1levels'
@@ -417,6 +417,17 @@ def main():
                     d, _ = terfix.door_unlink(d, open(os.path.join(sd, an + '.gsc'), 'rb').read())
                 if ext == 'txt':
                     d = fix(d)
+                    g = os.path.join(sd, an + '.gsc')
+                    if os.path.exists(g):
+                        d2 = gen_disp.obstacle_fix(d.decode('latin-1'), open(g, 'rb').read()).encode('latin-1')
+                        if d2 != d: print('  %s.txt: obstacle obj names repaired' % an); d = d2
+                    ff = os.path.join(sd, an + '.for')
+                    if os.path.exists(ff):
+                        fd = open(ff, 'rb').read()
+                        bu = forcefile.blowups(fd, an, d.decode('latin-1'))
+                        if bu:
+                            print('  %s.txt: +blowup %s' % (an, re.findall(r'force_name="([^"]+)"', bu)))
+                            d = d.rstrip() + b'\r\n\r\n' + bu.encode('latin-1')
                     if cuts:      # LSW2 declares an area's cutscenes in its .txt (LSW1 kept them in the ELF)
                         CR = chr(13) + chr(10)
                         d = ('cutscenes_start' + CR + ''.join(chr(9) + 'cutscene="lsw1' + BS + c + '"' + CR for c in cuts) +
@@ -787,6 +798,23 @@ def hub_party(B, OFF):
     print('  hub party -> %s' % (HUB_PARTY,))
 
 
+# Stud payouts: AddPickups (BOOT 0x1d2b10; Mac _AddPickups) takes a "random coin types" flag in $t3. Set, it draws
+# coin types at random (GetRandomCoinType 0x1d2a94) until the value is paid -> many small studs, like the PS2.
+# Clear, it pays largest-first (0x1d2aec) -> the fewest stud objects. These callers set it; all forced to 0 here.
+# (0x1a1718 = AddForcePickups, data flag .for byte 7, also cleared by forcefile.convert; 0x138328 = ObjHitObj.)
+GREEDY_STUD_SITES = {0x104bbc: 0x340b0001, 0x104f80: 0x340b0001, 0x10502c: 0x340b0001, 0x123f44: 0x340b0001,
+                     0x13807c: 0x340b0001, 0x1381ac: 0x340b0001, 0x138328: 0x00ab5824, 0x1a1718: 0x000b59c2,
+                     0x1d3618: 0x340b0001, 0x1d365c: 0x340b0001, 0x1f31e8: 0x340b0001, 0x201318: 0x340b0001}
+
+
+def greedy_studs(B, OFF):
+    for a, old in GREEDY_STUD_SITES.items():
+        w = struct.unpack_from('<I', B, OFF + a)[0]
+        if w not in (old, 0x340b0000): raise ValueError('stud payout site %x: unexpected %08x' % (a, w))
+        struct.pack_into('<I', B, OFF + a, 0x340b0000)          # ori $t3, $zero, 0
+    print('  stud payouts: largest coins first at %d sites' % len(GREEDY_STUD_SITES))
+
+
 def _clamp_patch(N, S, R, D, Nd, P, orig):
     """One nav-spot clamp block, rewritten in place. N = the FPU-hazard nop before its bc1t, S = clamp start,
     R/D = radius/distance FP regs, Nd = node base GPR, P = the "use the player's position" path, orig = LSW2 words
@@ -960,6 +988,7 @@ def patch_boot(B, plan, A2, LV2):
     o = OFF + 0xf5fdc
     if struct.unpack_from('<I', B, o)[0] == 0x10850011: struct.pack_into('<I', B, o, 0x10000011)
     hub_party(B, OFF)
+    greedy_studs(B, OFF)
     lists = {}
     for i, l in enumerate(LV2):
         w0 = struct.unpack_from('<I', B, OFF + L2.LEVEL + i * L2.LSZ)[0]

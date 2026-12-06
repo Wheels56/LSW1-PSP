@@ -78,7 +78,8 @@ def gen(gsc_bytes, name='generated', scene=None, keep_names=()):
         # their UVs from vertex normals at runtime (material 0x2c8 = 0xf), so they need normals in the vertex
         # experiment (GEN_ENV_NORMALS=1): did not fix the black lock discs, so off by default
         env = bool(g[0x1af] & 2) and os.environ.get('GEN_ENV_NORMALS', '0') == '1'
-        mats.append(dict(tex=tex, group=grp, shadow=shadow, glass=glass, env=env, col=struct.unpack_from('<3f', g, 0x180)))
+        mats.append(dict(tex=tex, group=grp, shadow=shadow, glass=glass, env=env, col=struct.unpack_from('<3f', g, 0x180),
+                         blend=g[0x16c] & 0xf))
 
     # flatten parts -> global draw-able "mesh" index
     parts = []  # (obj index, part index, material, strips)
@@ -91,6 +92,11 @@ def gen(gsc_bytes, name='generated', scene=None, keep_names=()):
                 v = st[0][0]; st = [[v, (v[0] + 0.01,) + v[1:], (v[0], v[1] + 0.01) + v[2:]]]
             mi = p['material'] if p['material'] < nmat else 0
             if mats[mi]['shadow'] and os.environ.get('GEN_SHADOW', 'alpha') == 'drop': st = []
+            # Untextured alpha-blended parts whose vertices all have alpha 0 draw nothing on PS2: LSW1's collision
+            # and helper blocks (terr_cube, pick_col*, *_col, dummy*, terrnull*...). Converted they drew as solid
+            # silver cubes. 442 parts in 56 scenes; textured ones (15) are kept in case their alpha changes at runtime.
+            if (mats[mi]['blend'] == 1 and mats[mi]['tex'] < 0 and st and os.environ.get('GEN_KEEP_CLEAR') != '1'
+                    and all(v[-1][3] == 0 for s in st for v in s)): st = []
             lst.append(len(parts)); parts.append(dict(obj=k, mat=mi, strips=st))
         obj_parts.append(lst)
 
@@ -554,10 +560,134 @@ def force_names(gsc_path):
     return {e['name'].lower() for e in forcefile.read_lsw1(d)} if len(d) > 8 and d[0] > 6 else set()
 
 
+def special_names(gb):
+    """Lower-case names of a scene's specials (SPEC + NTBL)."""
+    c = {t: (p, s) for t, p, s in chunks(gb)[0]}
+    if 'SPEC' not in c or 'NTBL' not in c: return set()
+    np_ = c['NTBL'][0]; sp = c['SPEC'][0]; ns = struct.unpack_from('<I', gb, sp + 8)[0]
+    out = set()
+    for i in range(ns):
+        no = struct.unpack_from('<I', gb, sp + 16 + i * 80 + 68)[0]
+        out.add(gb[np_ + 0xc + no:gb.index(b'\x00', np_ + 0xc + no)].lower())
+    return out
+
+
+def obstacle_fix(txt, gb):
+    """Repair obstacle obj= names the scene does not have, when the scene has exactly one unreferenced special of
+    the same numbered family of 8+ pieces: Negotiations A's door phase 2 lists "fall19", but the scene's piece is "fall58", so
+    it was never driven (or its animation kept) and stood in the doorway after the door flew apart."""
+    import re
+    blocks = re.findall(r'(?is)obstacle_start.*?obstacle_end', txt)
+    if not blocks: return txt
+    have = special_names(gb)
+    refs = {m.lower() for b in blocks for m in re.findall(r'(?im)^[ \t]*obj="([^"]+)"', b)}
+    fam = lambda n: re.match(r'(.*?)\d+$', n)
+    for n in sorted(refs):
+        if n.encode('latin-1') in have or not fam(n): continue
+        pre = fam(n).group(1)
+        miss = [m for m in refs if fam(m) and fam(m).group(1) == pre and m.encode('latin-1') not in have]
+        spare = [h.decode('latin-1') for h in have if fam(h.decode('latin-1')) and fam(h.decode('latin-1')).group(1) == pre
+                 and h.decode('latin-1') not in refs]
+        fams = [m for m in refs if fam(m) and fam(m).group(1) == pre]
+        if len(miss) == 1 and len(spare) == 1 and len(fams) >= 8:   # a long piece list (not e.g. lights 1/2)
+            txt = re.sub(r'(?im)^([ \t]*obj=")%s(")' % re.escape(n), lambda m: m.group(1) + spare[0] + m.group(2), txt)
+    return txt
+
+
+def obstacle_groups(gsc_path):
+    """Per obstacle_start block of the .txt next to the .gsc: the set of lower-case obj= names (names repaired by
+    obstacle_fix)."""
+    import re
+    tp = os.path.splitext(gsc_path)[0] + '.txt'
+    if not gsc_path or not os.path.exists(tp): return []
+    t = obstacle_fix(open(tp, 'rb').read().decode('latin-1'), open(gsc_path, 'rb').read())
+    return [{m.lower().encode('latin-1') for m in re.findall(r'(?im)^[ \t]*obj="([^"]+)"', b)}
+            for b in re.findall(r'(?is)obstacle_start(.*?)obstacle_end', t)]
+
+
+def obstacle_play_fix(pb, ia_, gb, gsc_path, animated):
+    """IABL +0x50 is the anim instance's play flags (bit 0 = play). LSW1 leaves it 0 on a few obstacle pieces whose
+    siblings have 5 (LSW1's obstacle starts them itself); LSW2's does not, so they never moved: Negotiations A's
+    first door fall21/fall28 (the round centre, upper and lower arcs) stayed in the doorway. Give such pieces the
+    flags most of their obstacle uses (obstacles of 8+ animated pieces only). pb: bytearray, ia_: its IABL chunk offset."""
+    from collections import Counter
+    c = {t: (p, s) for t, p, s in chunks(gb)[0]}
+    np_ = c['NTBL'][0]; sp = c['SPEC'][0]; ns = struct.unpack_from('<I', gb, sp + 8)[0]
+    rank = {inst: k for k, inst in enumerate(animated)}
+    nrec = struct.unpack_from('<I', pb, ia_ + 8)[0]
+    n2r = {}
+    for i in range(ns):
+        inst, no = struct.unpack_from('<II', gb, sp + 16 + i * 80 + 64)
+        if inst in rank and rank[inst] < nrec:
+            n2r.setdefault(gb[np_ + 0xc + no:gb.index(b'\x00', np_ + 0xc + no)].lower(), rank[inst])
+    fixed = []
+    for g in obstacle_groups(gsc_path):
+        recs = {n: n2r[n] for n in g if n in n2r}
+        fl = {n: struct.unpack_from('<I', pb, ia_ + 16 + 96 * r + 0x50)[0] for n, r in recs.items()}
+        common = Counter(v for v in fl.values() if v).most_common(1)
+        if len(fl) < 8 or not common or common[0][1] * 2 <= len(fl): continue   # piece lists only, not switches
+        import re
+        fam = lambda n: (re.match(rb'(.*?)\d+$', n) or [None, None])[1]
+        fams = Counter(fam(n) for n, v in fl.items() if v == common[0][0] and fam(n))
+        for n, v in fl.items():
+            if v == 0 and fam(n) and fams[fam(n)] >= 8:   # same numbered family as the pieces that play (fallN)
+                struct.pack_into('<I', pb, ia_ + 16 + 96 * recs[n] + 0x50, common[0][0]); fixed.append(n)
+    return fixed
+
+
+def obstacle_names(gsc_path):
+    """Lower-case names of the objects the area's obstacles animate (obj= lines of obstacle_start blocks in the
+    .txt next to the .gsc, names repaired by obstacle_fix), for anim_plan: e.g. Negotiations A's first door
+    fly-apart pieces fall1..33 (chain "firstdoor" phase 2), which play their LSW1 animation when the door is Forced."""
+    import re
+    tp = os.path.splitext(gsc_path)[0] + '.txt'
+    if not gsc_path or not os.path.exists(tp): return set()
+    t = obstacle_fix(open(tp, 'rb').read().decode('latin-1'), open(gsc_path, 'rb').read())
+    out = set()
+    for b in re.findall(r'(?is)obstacle_start(.*?)obstacle_end', t):
+        out |= {m.lower().encode('latin-1') for m in re.findall(r'(?im)^[ \t]*obj="([^"]+)"', b)}
+    return out
+
+
+def eject_plan(gb, gsc_path):
+    """LSW1 Force objects that fly off when done (type 5 with the .for eject flag: e.g. the Negotiations A door
+    halves pan20/pan21) have no LSW2 equivalent; their ALIB anim gets the flight baked on (alib.eject).
+    Ejectors often share one anim (six Negotiations A panels use one swing) but fly different ways, so each gets
+    its own copy appended to the ALIB table and its IABL record repointed.
+    -> ({new anim index: block bytes}, {IABL record: new anim index})"""
+    import forcefile, alib
+    fp = os.path.splitext(gsc_path)[0] + '.for'
+    if not os.path.exists(fp) or os.environ.get('GEN_NO_EJECT') == '1': return {}, {}
+    d = open(fp, 'rb').read()
+    if len(d) < 8 or d[0] <= 6: return {}, {}
+    ej = {e['name'].lower(): e for e in forcefile.read_lsw1(d) if e['eject'] and e['type'] == 5}
+    c = {t: (p, s) for t, p, s in chunks(gb)[0]}
+    if not ej or not all(k in c for k in ('ALIB', 'IABL', 'SPEC', 'INST', 'NTBL')): return {}, {}
+    ip = c['INST'][0]; ni = struct.unpack_from('<I', gb, ip + 8)[0]
+    animated = [i for i in range(ni) if struct.unpack_from('<I', gb, ip + 16 + i * 80 + 72)[0]]
+    rank = {inst: k for k, inst in enumerate(animated)}
+    ia = c['IABL'][0]; nrec = struct.unpack_from('<I', gb, ia + 8)[0]
+    aidx = lambda r: struct.unpack_from('<I', gb, ia + 16 + 96 * r + 0x5c)[0] & 0xffff
+    np_ = c['NTBL'][0]; sp = c['SPEC'][0]; ns = struct.unpack_from('<I', gb, sp + 8)[0]
+    a = gb[c['ALIB'][0]:c['ALIB'][0] + c['ALIB'][1]]; bl = alib.blocks(a)
+    nxt = struct.unpack_from('<I', a, 8)[0]; out = {}; remap = {}
+    for i in range(ns):
+        inst, no = struct.unpack_from('<II', gb, sp + 16 + i * 80 + 64)
+        nm = gb[np_ + 0xc + no:gb.index(b'\x00', np_ + 0xc + no)].lower()
+        r = rank.get(inst, nrec)
+        if nm not in ej or r >= nrec or r in remap: continue
+        k = aidx(r)
+        if k not in bl: continue
+        e = ej[nm]; s, t = bl[k]
+        blk = alib.eject(a[s:t], e['dir'], e['speed'])
+        if blk: out[nxt] = blk; remap[r] = nxt; nxt += 1
+    return out, remap
+
+
 def anim_plan(gb, keep_names=()):
     """Which animated instances get their IABL bound (DISP special tail word 5) and which ALIB anims to ship.
-    Small ALIBs: everything. Large ones: door specials and Force objects (`keep_names`: the chairs' dance, door
-    shake/explode... - the animations gameplay needs), ALIB pruned.
+    Small ALIBs: everything. Large ones: door specials, Force objects and obstacle objects (`keep_names`: the chairs' dance,
+    door shake/explode, the first door's fly-apart pieces... - the animations gameplay needs), ALIB pruned.
     -> (set of bound instance indices, set of anim indices to keep or None for all)"""
     c = {t: (p, s) for t, p, s in chunks(gb)[0]}
     if 'ALIB' not in c or 'IABL' not in c or 'SPEC' not in c or os.environ.get('GEN_NO_ALIB') == '1':
@@ -592,7 +722,7 @@ def build_scene(gsc_path, template_psc, out_path):
     from nu20 import replace_chunk
     gb = open(gsc_path, 'rb').read(); pb = open(template_psc, 'rb').read()
     gc = {t: (p, s) for t, p, s in chunks(gb)[0]}
-    fnames = force_names(gsc_path)
+    fnames = force_names(gsc_path) | obstacle_names(gsc_path)
     disp_b, mat_recs, info = gen(gb, os.path.basename(gsc_path), keep_names=fnames)
     # keep every later chunk 16-byte aligned (IABL records are read with VFPU lv.q: misaligned = crash)
     if len(disp_b) % 16:
@@ -622,6 +752,8 @@ def build_scene(gsc_path, template_psc, out_path):
             for k in range(min(nrec, len(animated))):
                 o = ia_ + 16 + 96 * k + 0x5c
                 struct.pack_into('<I', pb, o, (i2s.get(animated[k], 0) << 16) | (struct.unpack_from('<I', pb, o)[0] & 0xffff))
+            fx = obstacle_play_fix(pb, ia_, gb, gsc_path, animated)
+            if fx: print('  obstacle anims set to play:', b' '.join(sorted(fx)).decode())
             struct.pack_into('<I', pb, ia_ + 12, 1); pb = bytes(pb)
     # LSW1 scene animations: the PSP loader still reads the PS2 ALIB chunk (BOOT 0x2ff8c, same anim table as ALA3)
     if 'ALIB' in gc and 'IABL' in gc and os.environ.get('GEN_NO_ALIB') != '1':
@@ -629,7 +761,14 @@ def build_scene(gsc_path, template_psc, out_path):
         tc = {t: (p, s) for t, p, s in chunks(pb)[0]}
         p, s = gc['ALIB']; at = tc['IABL'][0] + tc['IABL'][1]
         _, keep = anim_plan(gb, fnames)
-        lib = gb[p:p + s] if keep is None else alib.prune(gb[p:p + s], keep)
+        repl, remap = eject_plan(gb, gsc_path)
+        lib = gb[p:p + s] if keep is None and not repl else alib.prune(gb[p:p + s], keep, repl)
+        if remap:   # ejectors' IABL records -> their own baked anims
+            ia_ = tc['IABL'][0]; pb = bytearray(pb)
+            for r, k in remap.items():
+                o = ia_ + 16 + 96 * r + 0x5c
+                struct.pack_into('<I', pb, o, (struct.unpack_from('<I', pb, o)[0] & 0xffff0000) | k)
+            pb = bytes(pb)
         pb = bytearray(pb[:at] + lib + pb[at:]); struct.pack_into('<i', pb, 4, -len(pb)); pb = bytes(pb)
     # textures
     tp, ts = {t: (p, s) for t, p, s in chunks(pb)[0]}['TST0']

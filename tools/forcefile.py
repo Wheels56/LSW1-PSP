@@ -10,7 +10,7 @@ LSW2 v6 record (91 bytes): name[20] i32 typemask  i32 group  f f  i32 studs  u8 
 Type and flag mapping taken from the LSW1 levels LSW2 ships in both formats (Maul, Dooku, Vader: 339 name-matched
 records) and from LSW2's own object names for the types those levels lack.
 """
-import struct
+import re, struct
 
 # LSW1 type -> (LSW2 type mask, 16 flag bytes); flag templates are the ones LSW2 uses for that type.
 TYPES = {
@@ -41,8 +41,10 @@ def read_lsw1(d):
         e['type'] = r.i(); e['group'] = r.i()
         e['c'] = (r.f(), r.f()) if v >= 2 else (0.0, 0.0)
         e['f3'] = (0.0, 0.4, 0.0); e['studs'] = 0; e['b11'] = 0
+        e['eject'] = False; e['dir'] = (0.0, 1.0, 0.0); e['speed'] = 3.0; e['fd'] = 1.0
         if v >= 3:
-            [r.b() for _ in range(5)]; e['f3'] = (r.f(), r.f(), r.f()); e['studs'] = r.i(); r.b()
+            b5 = [r.b() for _ in range(5)]; e['eject'] = bool(b5[1])   # b5[1]: flies off along dir when done
+            e['f3'] = (r.f(), r.f(), r.f()); e['studs'] = r.i(); r.b()
         if v >= 4: r.f()
         if v >= 5: [r.b() for _ in range(4)]
         if v >= 6: r.b()
@@ -50,10 +52,10 @@ def read_lsw1(d):
         if v >= 0xe: r.b()
         if v >= 0xf: r.b(); r.b()
         if v >= 0x10: r.b(); r.b()
-        if v >= 0xa: r.f(); r.f(); r.f()
-        if v >= 0xb: r.f()
+        if v >= 0xa: e['dir'] = (r.f(), r.f(), r.f())
+        if v >= 0xb: e['speed'] = r.f()
         if v >= 0xc: e['b11'] = r.b()
-        if v >= 0xd: r.f()
+        if v >= 0xd: e['fd'] = r.f()     # build piles: 1.0 normal; 0.0 = starts built, blown apart by the Force
         if v >= 0x11: r.f()
         if v >= 0x12: r.b()
         out.append(e)
@@ -61,15 +63,44 @@ def read_lsw1(d):
     return out
 
 
+# fd 0.0 also marks obstacle-driven piles that are built later (Negotiations A arm_*, chain 2 phase 2), so the
+# door groups are named: the obstacle chain "firstdoor" phase 1 (terr_cube + form*), phase 2 auto_start = falling
+# pieces + NegA_DoorExpl, phase 3 = pick* build piles.
+SMASH_NAMES = {b'form'}
+
+
+def smash_groups(recs):
+    """LSW1 pre-built piles (type 8, fd 0.0) named in SMASH_NAMES -> {group: (master, rest)}. The pieces stay an
+    LSW2 build group (they jitter under the Force, and finishing the group finishes the obstacle phase that holds
+    them, which clears the doorway); convert() also sets flag char 15 on every piece so each one blows up (hides)
+    when done, and blowups() gives the master a blowup record for the explosion."""
+    g = {}
+    for e in recs:
+        if e['type'] == 8 and e['fd'] == 0.0: g.setdefault(e['group'], []).append(e)
+    out = {}
+    for k, es in g.items():
+        m = min(es, key=lambda e: (len(e['name']), e['name']))
+        if m['name'].lower() in SMASH_NAMES: out[k] = (m, [e for e in es if e is not m])
+    return out
+
+
 def convert(d):
     """LSW1 .for bytes -> LSW2 v6 bytes. Files already at version <= 6 are returned unchanged."""
     if len(d) < 8 or struct.unpack_from('<I', d, 0)[0] <= 6: return d, 0
-    recs = [e for e in read_lsw1(d) if e['type'] in TYPES]
+    allr = read_lsw1(d)
+    smash = {id(e) for m, es in smash_groups(allr).values() for e in [m] + es}
+    recs = [e for e in allr if e['type'] in TYPES]
     out = bytearray(struct.pack('<2I', 6, len(recs)))
     for e in recs:
         mask, tpl = TYPES[e['type']]
         bits = bytearray(16); bits[:len(tpl)] = bytes(tpl)
         if mask == 0x0002: bits[12] = 1 if e['b11'] else 0
+        # flag byte 15 -> static+0xc bit 0x8000: FinishForceObject calls BlowUpForceObject (hide, studs, and the
+        # area .txt blowup_start record if any). LSW1 ejectors are gone once done; smash pieces blow up.
+        if (mask == 0x0002 and e['eject']) or id(e) in smash: bits[15] = 1
+        # flag byte 7 -> static+0xc bit 0x80, read only by AddForcePickups: set = random coin types
+        # (GetRandomCoinType, many small studs, like the PS2), clear = greedy largest-first (fewest stud objects)
+        bits[7] = 0
         group = -1
         if mask == 0x0001: group = (e['group'] if e['group'] >= 0 else 0) + 8   # LSW2 build groups start at 8
         elif mask == 0x0040: group = max(e['group'], 0)
@@ -79,6 +110,23 @@ def convert(d):
         out += struct.pack('<ii2fiB', mask, group, c0, e['f3'][2], studs, 0) + bytes(bits)
         out += struct.pack('<7fBfB', 3.0, 10.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0, 0.0, 1)
     return bytes(out), len(recs)
+
+
+def blowups(d, area, txt):
+    """blowup_start records (CRLF text) for this area's smash groups (see smash_groups) not already in its .txt:
+    the master's gives the explosion (debris EXPLO_01 from stuff/general.ptl, camera shake) and hides
+    the other pieces (obj=...,off)."""
+    if len(d) < 8 or struct.unpack_from('<I', d, 0)[0] <= 6: return ''
+    have = txt.lower()
+    out = []
+    for m, rest in smash_groups(read_lsw1(d)).values():
+        n = m['name'].decode('latin-1')
+        if ('force_name="%s"' % n).lower() in have: continue
+        out += ['blowup_start', '\tforce_name="%s"' % n, '\tdeb_name="EXPLO_01"', '\tcam_shake']
+        # the build group finishes the other pieces without FinishForceObject, so the master hides them
+        out += ['\tobj="%s",off' % e['name'].decode('latin-1') for e in rest]
+        out += ['blowup_end', '']
+    return '\r\n'.join(out)
 
 
 if __name__ == '__main__':
