@@ -180,7 +180,23 @@ def gui():
     root.mainloop()
 
 
+def no_console_windows():
+    """Setup.exe is a windowed app, so every console program the build starts (atracdenc and FFmpeg for the audio,
+    many at a time) would open its own terminal window. Start all child processes with CREATE_NO_WINDOW."""
+    if os.name != 'nt' or not getattr(sys, 'frozen', False):
+        return
+    init = subprocess.Popen.__init__
+
+    def popen_init(self, *a, **k):
+        fl = k.get('creationflags', 0)
+        if len(a) < 14 and not fl & 0x18:   # not positional, not CREATE_NEW_CONSOLE / DETACHED_PROCESS (winget)
+            k['creationflags'] = fl | 0x08000000   # CREATE_NO_WINDOW
+        init(self, *a, **k)
+    subprocess.Popen.__init__ = popen_init
+
+
 def main():
+    no_console_windows()
     multiprocessing.freeze_support()
     if len(sys.argv) > 1 and sys.argv[1].endswith('.py'):
         run_tool()
