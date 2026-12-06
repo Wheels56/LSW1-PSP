@@ -28,7 +28,8 @@ def main():
         run(os.path.join(T, 'charslots.py'), 'work/lsw2_psp_boot.bin', 'build/eboot_lsw1.bin')
     lists = ['build/lsw1native/pairs.txt', 'build/lsw1text/pairs.txt']
     eboot = 'build/eboot_lsw1.bin'
-    if '--skip-levels' not in sys.argv and os.path.exists(os.path.join(T, 'install_lsw1_levels.py')):
+    # no os.path.exists check on the script: in the packaged Setup the tools are bundled modules, not .py files
+    if '--skip-levels' not in sys.argv:
         run(os.path.join(T, 'install_lsw1_levels.py'), eboot, 'build/eboot_lsw1_levels.bin')
         lists.append('build/lsw1levels/pairs.txt'); eboot = 'build/eboot_lsw1_levels.bin'
     run(os.path.join(T, 'pack.py'), out, *['@' + l for l in lists if os.path.exists(l)])
