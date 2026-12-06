@@ -9,9 +9,11 @@ To play it you need your own dumps of **both** discs.
 
 ## Playing
 
-Download the xdelta patch from the [Releases](../../releases) page, then follow
-[release/README.md](release/README.md). That file lists the required discs and their checksums, how to patch
-on Windows/Linux/macOS, and how to run the result on a PSP (custom firmware, tested on ARK-5) or in PPSSPP.
+Download `LSW1-PSP-Setup-<version>.zip` from the [Releases](../../releases) page (64-bit Windows), extract it
+and run `Setup.exe`. Setup builds `LSW1_PSP.iso` on your PC from your own disc images; nothing is downloaded.
+[release/SETUP-README.txt](release/SETUP-README.txt) lists the discs it needs (USA PSP ULUS-10155 and PS2
+SLUS-21083; LSW2 PS2 SLUS-21409 is optional), the free space and FFmpeg it needs, and how to run the result on a
+PSP (custom firmware, tested on ARK-5) or in PPSSPP.
 
 ## How it works
 
@@ -28,5 +30,5 @@ The main entry point is `tools/build_lsw1.py`. It expects the extracted discs un
 
 ## Status / known issues
 
-See `release/README.md` and `PORT_NOTES.md`. It's a work in progress, and some Force objects, hub details
+This is a beta. See `PORT_NOTES.md`. It's a work in progress, and some Force objects, hub details
 and the bonus level camera are not finished yet.

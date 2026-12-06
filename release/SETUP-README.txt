@@ -28,6 +28,13 @@ A log (LSW1_PSP_setup.log) is written next to the ISO. Include it when you repor
 
 Command line: Setup.exe --cli --psp <psp iso> --ps2 <ps2 iso> [--lsw2-ps2 <iso>] [--out LSW1_PSP.iso]
 
+Known issues (beta)
+-------------------
+- Bonus level A: the camera is not finished.
+- Some hub doors have not been fully tested.
+- Some Force objects and level details do not behave exactly like the PS2 game yet.
+Report problems with the log (LSW1_PSP_setup.log) and, if you can, a screenshot and where it happened.
+
 Third-party
 -----------
 bin/atracdenc.exe: atracdenc (LGPL-2.1), ATRAC3plus encoder; license and source note in bin/.
